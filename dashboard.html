@@ -362,18 +362,52 @@ async function openSubmissionDetail(id){
       rowsHtml += `<div style="padding:6px 0; border-bottom:1px solid var(--line); font-size:13px;"><strong>${escapeHtml(field.label)}</strong><br>${escapeHtml(display)}</div>`;
     }
   }
+  // Countersign only applies to forms flagged as needing one (e.g. Site
+  // Safety Orientation) and only once the submission actually passed —
+  // nothing to countersign on a blocked attempt.
+  const canCountersign = CURRENT_SITE.role === 'site_admin' || CURRENT_SITE.role === 'company_admin';
+  const needsCountersign = def && def.requires_countersign && sub.status === 'passed';
+  const countersignHtml = needsCountersign ? `
+    <div style="border-top:1px solid var(--line); margin-top:14px; padding-top:12px;">
+      ${sub.countersigned_by
+        ? `<div class="item-meta">Countersigned by ${escapeHtml(sub.countersigned_by)} on ${new Date(sub.countersigned_at).toLocaleDateString('en-US')}</div>`
+        : canCountersign
+          ? `<label>Your Name</label><input type="text" id="countersignName" placeholder="Site Safety Representative name">
+             <button class="btn ghost small" id="countersignBtn" style="width:100%; margin-top:10px;">Countersign as Site Safety Representative</button>`
+          : `<div class="item-meta">Awaiting countersign</div>`
+      }
+    </div>
+  ` : '';
+
   showModal(`
     <h2 style="margin:0 0 4px;">${escapeHtml(sub.submitter_name||'Unknown')}</h2>
     <div class="item-meta">${escapeHtml(sub.submitter_company||'')} · form v${sub.form_version} · ${new Date(sub.created_at).toLocaleString('en-US')}</div>
     <span class="badge ${sub.status}" style="margin-top:8px;">${sub.status}</span>
     ${sub.blocked_reason ? `<div class="helptext" style="margin-top:6px;">${escapeHtml(sub.blocked_reason)}</div>` : ''}
     <div style="margin-top:12px;">${rowsHtml || '<div class="empty">No answers recorded.</div>'}</div>
+    ${countersignHtml}
     <button class="btn ghost small" style="width:100%; margin-top:14px;" onclick="window.print()">Print / Save as PDF</button>
   `);
   document.querySelectorAll('#modalBg img.attachment-thumb[data-path]').forEach(async img=>{
     const url = await fetchAuthedFileUrl(img.dataset.path);
     if(url) img.src = url;
   });
+  const countersignBtn = document.getElementById('countersignBtn');
+  if(countersignBtn){
+    countersignBtn.onclick = async ()=>{
+      const name = document.getElementById('countersignName').value.trim();
+      if(!name){ showToast('Enter your name to countersign.'); return; }
+      countersignBtn.disabled = true; countersignBtn.textContent = 'Saving…';
+      try{
+        await restDb(`/submissions?id=eq.${sub.id}`, { method: 'PATCH', prefer: 'return=minimal', body: JSON.stringify({ countersigned_by: name, countersigned_at: new Date().toISOString() }) });
+        sub.countersigned_by = name; sub.countersigned_at = new Date().toISOString();
+        openSubmissionDetail(id);
+      }catch(e){
+        showToast('Could not save — check your connection and try again.');
+        countersignBtn.disabled = false; countersignBtn.textContent = 'Countersign as Site Safety Representative';
+      }
+    };
+  }
 }
 
 /* ---------- Forms tab: structured editor + publish + QR ---------- */
