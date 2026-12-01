@@ -1,0 +1,5 @@
+{
+  "serviceRoleKey": "paste the service_role secret here (Supabase dashboard -> Project Settings -> API)",
+  "baseFolder": "C:\\OHS Records",
+  "firstRunLookbackDays": 60
+}

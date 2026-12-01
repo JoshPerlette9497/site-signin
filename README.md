@@ -458,6 +458,48 @@ workflow still has a manual **Run workflow** button (Actions tab) if you
 ever want an on-demand same-day rollup instead of scrolling through
 individual emails.
 
+## OHS records sync (dedicated server)
+`scripts/ohs-sync.js` runs on your own dedicated server (not GitHub Actions,
+not a browser) on a schedule, and writes one PDF per submission from the
+multi-site system into a local folder, organized so a specific record can be
+pulled up fast during an OHS visit:
+
+```
+<baseFolder>/<Site>/<Form>/<Trade Company>/<Worker Name>/<date_time_id>.pdf
+```
+
+It uses the Supabase `service_role` key (bypasses RLS — safe here because it
+only ever runs on that one trusted machine) to read every site's submissions,
+and the already-proven authenticated storage endpoint to pull signature/photo
+images into each PDF.
+
+**One-time setup, on the server:**
+1. Install [Node.js](https://nodejs.org) (LTS) if it isn't already there.
+2. Copy this repo onto the server (or `git clone` it), then from the repo
+   folder run `npm install` — this fetches `pdfkit`, the only dependency.
+3. Copy `scripts/ohs-sync.config.example.json` to
+   `scripts/ohs-sync.config.json` and fill in:
+   - `serviceRoleKey` — Supabase dashboard → Project Settings → API →
+     `service_role` secret. **Keep this file off the repo** (it's already
+     gitignored) — anyone with this key can read everything in the
+     database, bypassing every permission check.
+   - `baseFolder` — the full local path to your OHS records folder (e.g.
+     `"C:\\OHS Records"`).
+4. **Windows Task Scheduler** → Create Task → Trigger: every 15 minutes →
+   Action: Program `node`, Arguments
+   `C:\path\to\site-signin\scripts\ohs-sync.js`, Start in
+   `C:\path\to\site-signin`.
+5. Run it once by hand first (`npm run ohs-sync` from that folder) to
+   confirm it writes files before relying on the schedule.
+
+Safe to re-run any time: a submission's filename is derived from its own
+database id, so running it again overwrites the same file rather than
+creating duplicates, and `scripts/ohs-sync-state.json` (auto-created,
+gitignored) tracks the last synced timestamp so each run only processes
+what's new since the last one. The first run looks back 60 days by default
+(`firstRunLookbackDays` in the config) rather than regenerating all of
+history at once.
+
 ## Regenerating the QR code
 `qr.html` has the QR SVG hardcoded, generated once with the `qrcode` npm
 package pointed at `https://joshperlette9497.github.io/site-signin/`. If

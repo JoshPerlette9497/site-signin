@@ -1,0 +1,11 @@
+{
+  "name": "site-signin-scripts",
+  "private": true,
+  "description": "Server-side scripts for the Site Sign-In app (not part of the deployed static site — see scripts/ for what each one does).",
+  "scripts": {
+    "ohs-sync": "node scripts/ohs-sync.js"
+  },
+  "dependencies": {
+    "pdfkit": "^0.21.0"
+  }
+}

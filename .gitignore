@@ -1,2 +1,5 @@
 .DS_Store
 Thumbs.db
+node_modules/
+scripts/ohs-sync.config.json
+scripts/ohs-sync-state.json
