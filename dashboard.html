@@ -16,7 +16,7 @@
   supervisor (creating a real Auth user needs service-role, see
   invite-supervisor).
 -->
-<script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <style>
   :root{
     --brand:#73BDBE; --brand-dark:#1F5C60; --paper:#FFFFFF; --surface:#F4F8F8;
@@ -448,7 +448,7 @@ function openFormEditor(form){
     </div>
     <button class="btn" id="publishBtn" style="width:100%; margin-top:14px;">Save &amp; Publish New Version</button>
     <div class="section-title">QR Code</div>
-    <div style="text-align:center;"><canvas id="qrCanvas"></canvas></div>
+    <div style="text-align:center;"><div id="qrCanvas" style="display:inline-block;"></div></div>
     <div class="helptext" style="text-align:center; word-break:break-all;">${location.origin}${location.pathname.replace('dashboard.html','s.html')}?site=${encodeURIComponent(CURRENT_SITE.site_slug)}&form=${encodeURIComponent(form.slug)}</div>
   `);
   renderQr(form.slug);
@@ -486,7 +486,18 @@ function openFormEditor(form){
 }
 function renderQr(formSlug){
   const url = `${location.origin}${location.pathname.replace('dashboard.html','s.html')}?site=${encodeURIComponent(CURRENT_SITE.site_slug)}&form=${encodeURIComponent(formSlug)}`;
-  if(window.QRCode) QRCode.toCanvas(document.getElementById('qrCanvas'), url, { width: 200 });
+  const el = document.getElementById('qrCanvas');
+  if(!el) return;
+  if(!window.QRCode){
+    el.innerHTML = '<div class="helptext">QR code couldn’t load — check your connection and reopen this form.</div>';
+    return;
+  }
+  try{
+    el.innerHTML = '';
+    new QRCode(el, { text: url, width: 200, height: 200 });
+  }catch(e){
+    el.innerHTML = '<div class="helptext">QR code couldn’t be generated.</div>';
+  }
 }
 
 /* ---------- Admin tab: sites, invite supervisors, templates ---------- */
