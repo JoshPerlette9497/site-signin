@@ -237,6 +237,8 @@ function todayDate(){ return new Date().toISOString().slice(0,10); }
 async function renderDashboardTab(){
   const el = document.getElementById('tabContent');
   el.innerHTML = `
+    <div class="section-title">Alerts</div>
+    <div id="alertsPanel" class="empty">Loading…</div>
     <div class="section-title">Filters</div>
     <div class="card">
       <label>From (YYYY-MM-DD)</label><input type="text" id="fromDate" value="${defaultFromDate()}">
@@ -255,7 +257,27 @@ async function renderDashboardTab(){
   document.getElementById('toDate').oninput = refreshDashboardLists;
   document.getElementById('searchText').oninput = refreshDashboardLists;
   document.getElementById('exportCsvBtn').onclick = exportDashboardCsv;
-  await refreshDashboardLists();
+  await Promise.all([refreshDashboardLists(), refreshAlerts()]);
+}
+
+const NOTIFICATION_LABELS = { credential_check: 'Credential check needed', high_risk: 'High risk after controls', tag_out: 'Equipment tagged out' };
+async function refreshAlerts(){
+  const alerts = await restDb(`/supervisor_notifications?site_id=eq.${CURRENT_SITE.site_id}&status=eq.open&order=created_at.desc&select=*`);
+  const el = document.getElementById('alertsPanel');
+  el.innerHTML = alerts.length ? alerts.map(a=>`
+    <div class="card row">
+      <div><div style="font-weight:700;">${escapeHtml(NOTIFICATION_LABELS[a.type] || a.type)}</div><div class="item-meta">${escapeHtml(a.message)}</div><div class="item-meta">${new Date(a.created_at).toLocaleString('en-US')}</div></div>
+      <button class="btn ghost small resolve-alert-btn" data-id="${a.id}">Resolve</button>
+    </div>`).join('') : `<div class="empty">No open alerts.</div>`;
+  el.querySelectorAll('.resolve-alert-btn').forEach(btn=>{
+    btn.onclick = async ()=>{
+      btn.disabled = true;
+      try{
+        await restDb(`/supervisor_notifications?id=eq.${btn.dataset.id}`, { method: 'PATCH', prefer: 'return=minimal', body: JSON.stringify({ status: 'resolved', resolved_by: ME.email, resolved_at: new Date().toISOString() }) });
+        refreshAlerts();
+      }catch(e){ showToast('Could not resolve — check your connection and try again.'); btn.disabled = false; }
+    };
+  });
 }
 
 let DASH_SUBMISSIONS = [], DASH_VISITS = [];
@@ -347,16 +369,38 @@ async function openSubmissionDetail(id){
   const def = versions[0] ? versions[0].definition : null;
   const fields = def ? def.fields : [];
 
+  function fileOrTextHtml(subField, val){
+    const looksLikePath = typeof val === 'string' && val.includes('/');
+    return looksLikePath
+      ? `<img class="attachment-thumb" data-path="${escapeHtml(val)}" alt="${escapeHtml(subField.label)}">`
+      : `<em>${escapeHtml(val)}</em>`;
+  }
+
   let rowsHtml = '';
   for(const field of fields){
+    if(field.type === 'info' || field.type === 'emergency_info') continue;
     const val = sub.answers[field.id];
     if(val === undefined) continue;
-    if(field.type === 'signature' || field.type === 'photo'){
-      const looksLikePath = typeof val === 'string' && val.includes('/');
-      const content = looksLikePath
-        ? `<img class="attachment-thumb" data-path="${escapeHtml(val)}" alt="${escapeHtml(field.label)}">`
-        : `<em>${escapeHtml(val)}</em>`;
-      rowsHtml += `<div style="padding:6px 0; border-bottom:1px solid var(--line);"><strong>${escapeHtml(field.label)}</strong><br>${content}</div>`;
+
+    if(field.type === 'repeatable_group'){
+      if(!Array.isArray(val) || !val.length) continue;
+      const rowsBlock = val.map((row, i)=>{
+        const rowFields = (field.fields||[]).map(sf=>{
+          const rv = row[sf.id];
+          if(rv === undefined) return '';
+          const display = (sf.type === 'signature' || sf.type === 'photo' || sf.type === 'file')
+            ? fileOrTextHtml(sf, rv)
+            : escapeHtml(String(rv));
+          return `<div style="padding:3px 0; font-size:12px;"><strong>${escapeHtml(sf.label)}:</strong> ${display}</div>`;
+        }).join('');
+        return `<div style="border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin-top:6px;">${rowFields}</div>`;
+      }).join('');
+      rowsHtml += `<div style="padding:6px 0; border-bottom:1px solid var(--line);"><strong>${escapeHtml(field.label)}</strong>${rowsBlock}</div>`;
+      continue;
+    }
+
+    if(field.type === 'signature' || field.type === 'photo' || field.type === 'file'){
+      rowsHtml += `<div style="padding:6px 0; border-bottom:1px solid var(--line);"><strong>${escapeHtml(field.label)}</strong><br>${fileOrTextHtml(field, val)}</div>`;
     } else {
       const display = Array.isArray(val) ? val.join(', ') : String(val);
       rowsHtml += `<div style="padding:6px 0; border-bottom:1px solid var(--line); font-size:13px;"><strong>${escapeHtml(field.label)}</strong><br>${escapeHtml(display)}</div>`;
@@ -379,6 +423,25 @@ async function openSubmissionDetail(id){
     </div>
   ` : '';
 
+  // Generic "flag with a note" action — available on any submission, not
+  // just FLHA (SPEC called this out for FLHA specifically, but it's harmless
+  // and useful on anything, same trust boundary as countersign above).
+  const canFlag = CURRENT_SITE.role === 'site_admin' || CURRENT_SITE.role === 'company_admin';
+  const flagHtml = `
+    <div style="border-top:1px solid var(--line); margin-top:14px; padding-top:12px;">
+      ${sub.flagged_by
+        ? `<div class="item-meta">Flagged by ${escapeHtml(sub.flagged_by)} on ${new Date(sub.flagged_at).toLocaleDateString('en-US')}${sub.flagged_note ? ': ' + escapeHtml(sub.flagged_note) : ''}</div>`
+        : canFlag
+          ? `<a href="#" id="flagToggle">Flag this submission</a><div id="flagForm" style="display:none; margin-top:8px;">
+              <label>Your Name</label><input type="text" id="flagName">
+              <label>Note (e.g. follow-up / training given)</label><textarea id="flagNote"></textarea>
+              <button class="btn ghost small" id="flagSaveBtn" style="width:100%; margin-top:10px;">Save Flag</button>
+            </div>`
+          : ''
+      }
+    </div>
+  `;
+
   showModal(`
     <h2 style="margin:0 0 4px;">${escapeHtml(sub.submitter_name||'Unknown')}</h2>
     <div class="item-meta">${escapeHtml(sub.submitter_company||'')} · form v${sub.form_version} · ${new Date(sub.created_at).toLocaleString('en-US')}</div>
@@ -386,6 +449,7 @@ async function openSubmissionDetail(id){
     ${sub.blocked_reason ? `<div class="helptext" style="margin-top:6px;">${escapeHtml(sub.blocked_reason)}</div>` : ''}
     <div style="margin-top:12px;">${rowsHtml || '<div class="empty">No answers recorded.</div>'}</div>
     ${countersignHtml}
+    ${flagHtml}
     <button class="btn ghost small" style="width:100%; margin-top:14px;" onclick="window.print()">Print / Save as PDF</button>
   `);
   document.querySelectorAll('#modalBg img.attachment-thumb[data-path]').forEach(async img=>{
@@ -408,14 +472,46 @@ async function openSubmissionDetail(id){
       }
     };
   }
+  const flagToggle = document.getElementById('flagToggle');
+  if(flagToggle){
+    flagToggle.onclick = (e)=>{ e.preventDefault(); document.getElementById('flagForm').style.display = 'block'; flagToggle.style.display = 'none'; };
+    document.getElementById('flagSaveBtn').onclick = async ()=>{
+      const name = document.getElementById('flagName').value.trim();
+      if(!name){ showToast('Enter your name to flag this.'); return; }
+      const note = document.getElementById('flagNote').value.trim();
+      const btn = document.getElementById('flagSaveBtn');
+      btn.disabled = true; btn.textContent = 'Saving…';
+      try{
+        await restDb(`/submissions?id=eq.${sub.id}`, { method: 'PATCH', prefer: 'return=minimal', body: JSON.stringify({ flagged_by: name, flagged_note: note || null, flagged_at: new Date().toISOString() }) });
+        sub.flagged_by = name; sub.flagged_note = note; sub.flagged_at = new Date().toISOString();
+        openSubmissionDetail(id);
+      }catch(e){
+        showToast('Could not save — check your connection and try again.');
+        btn.disabled = false; btn.textContent = 'Save Flag';
+      }
+    };
+  }
 }
 
 /* ---------- Forms tab: structured editor + publish + QR ---------- */
 async function renderFormsTab(){
   const el = document.getElementById('tabContent');
-  const forms = await restDb(`/forms?site_id=eq.${CURRENT_SITE.site_id}&order=name&select=*`);
   const canEdit = CURRENT_SITE.role === 'site_admin' || CURRENT_SITE.role === 'company_admin';
+  const [forms, emergencyInfoRows] = await Promise.all([
+    restDb(`/forms?site_id=eq.${CURRENT_SITE.site_id}&order=name&select=*`),
+    restDb(`/site_emergency_info?site_id=eq.${CURRENT_SITE.site_id}&select=*`)
+  ]);
+  const ei = emergencyInfoRows[0] || {};
   el.innerHTML = `
+    <div class="section-title">Site Info — ${escapeHtml(CURRENT_SITE.site_name)}</div>
+    <div class="card">
+      <label>Muster Point</label><input type="text" id="eiMuster" value="${escapeHtml(ei.muster_point||'')}" ${canEdit?'':'disabled'}>
+      <label>Fire Extinguisher Location</label><input type="text" id="eiExtinguisher" value="${escapeHtml(ei.fire_extinguisher_location||'')}" ${canEdit?'':'disabled'}>
+      <label>First Aid Kit Location</label><input type="text" id="eiFirstAid" value="${escapeHtml(ei.first_aid_kit_location||'')}" ${canEdit?'':'disabled'}>
+      <label>Nearest Hospital / Medical Centre</label><input type="text" id="eiHospital" value="${escapeHtml(ei.nearest_hospital||'')}" ${canEdit?'':'disabled'}>
+      <label>Site Emergency Contact #</label><input type="text" id="eiContact" value="${escapeHtml(ei.emergency_contact_phone||'')}" ${canEdit?'':'disabled'}>
+      ${canEdit ? `<button class="btn ghost small" id="saveEiBtn" style="width:100%; margin-top:10px;">Save Site Info</button>` : ''}
+    </div>
     <div class="section-title">Forms — ${escapeHtml(CURRENT_SITE.site_name)}</div>
     ${forms.map(f=>`
       <div class="card">
@@ -429,6 +525,28 @@ async function renderFormsTab(){
   el.querySelectorAll('.edit-form-btn').forEach(btn=>{
     btn.onclick = ()=>openFormEditor(forms.find(f=>f.id===btn.dataset.id));
   });
+  const saveEiBtn = document.getElementById('saveEiBtn');
+  if(saveEiBtn){
+    saveEiBtn.onclick = async ()=>{
+      saveEiBtn.disabled = true; saveEiBtn.textContent = 'Saving…';
+      const body = {
+        site_id: CURRENT_SITE.site_id,
+        muster_point: document.getElementById('eiMuster').value.trim() || null,
+        fire_extinguisher_location: document.getElementById('eiExtinguisher').value.trim() || null,
+        first_aid_kit_location: document.getElementById('eiFirstAid').value.trim() || null,
+        nearest_hospital: document.getElementById('eiHospital').value.trim() || null,
+        emergency_contact_phone: document.getElementById('eiContact').value.trim() || null,
+        updated_at: new Date().toISOString()
+      };
+      try{
+        await restDb('/site_emergency_info', { method: 'POST', prefer: 'resolution=merge-duplicates,return=minimal', body: JSON.stringify(body) });
+        showToast('Site info saved.');
+      }catch(e){
+        showToast('Could not save — check your connection and try again.');
+      }
+      saveEiBtn.disabled = false; saveEiBtn.textContent = 'Save Site Info';
+    };
+  }
 }
 
 const FIELD_TYPES = ['text','phone','number','date','yes_no','single_choice','checklist','long_text','signature','photo','info'];

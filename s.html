@@ -50,6 +50,13 @@
   .confirm{text-align:center; padding:40px 0;}
   .confirm .check{font-size:48px; color:var(--stamp-green);}
   .loading, .error-screen{padding:40px 16px; text-align:center; color:var(--ink-dim);}
+  .rg-row{border:1px solid var(--line); border-radius:10px; padding:4px 12px 12px; margin-top:12px; background:var(--surface);}
+  .rg-row-header{display:flex; justify-content:space-between; align-items:center; padding-top:10px; font-size:12px; font-weight:700; color:var(--ink-dim); text-transform:uppercase; letter-spacing:0.4px;}
+  .rg-row-header a{color:var(--stamp-red); text-transform:none; font-weight:600; letter-spacing:0;}
+  .rg-add{margin-top:10px; padding:9px 14px; border:1px dashed var(--brand-dark); border-radius:8px; background:none; color:var(--brand-dark); font-weight:700; font-size:13px; width:100%;}
+  .emergency-box{background:var(--surface); border-radius:8px; padding:10px 12px; margin-top:10px; font-size:13px;}
+  .emergency-box .ei-row{padding:4px 0;}
+  .emergency-box .ei-label{color:var(--ink-dim); font-size:11px; text-transform:uppercase; letter-spacing:0.3px;}
 </style>
 </head>
 <body>
@@ -97,7 +104,9 @@ function setupSignatureCanvas(canvas){
 
 function fieldApplicable(field, answers){
   if(!field.show_if) return true;
-  return answers[field.show_if.field] === field.show_if.equals;
+  const actual = answers[`f_${field.show_if.field}`];
+  if(field.show_if.in) return field.show_if.in.includes(actual);
+  return actual === field.show_if.equals;
 }
 function evaluateGate(field, value){
   const g = field.gate; if(!g) return true;
@@ -140,8 +149,149 @@ function renderField(field){
       <input type="text" name="${name}_typed" placeholder="Type your full name" style="display:none;">`;
   } else if(field.type === 'photo'){
     inner = `<label>${escapeHtml(field.label)}${field.required?' *':''}</label><input type="file" accept="image/*" capture="environment" name="${name}">`;
+  } else if(field.type === 'file'){
+    inner = `<label>${escapeHtml(field.label)}${field.required?' *':''}</label><input type="file" accept="image/*,application/pdf" name="${name}">`;
+  } else if(field.type === 'emergency_info'){
+    inner = renderEmergencyInfo(field);
+  } else if(field.type === 'repeatable_group'){
+    inner = `<label>${escapeHtml(field.label)}${field.required?' *':''}</label>
+      <div class="rg-rows" id="rg_${name}"></div>
+      <button type="button" class="rg-add" data-group="${name}">${escapeHtml(field.add_label || '+ Add Row')}</button>`;
   }
-  return `<div class="sf-field" data-field="${name}" data-show-if='${field.show_if ? JSON.stringify(field.show_if) : ''}'>${inner}</div>`;
+  return `<div class="sf-field" data-field="${name}" data-show-if='${field.show_if ? escapeHtml(JSON.stringify(field.show_if)) : ''}'>${inner}</div>`;
+}
+
+function renderEmergencyInfo(field){
+  const ei = siteEmergencyInfo || {};
+  const rows = [
+    ['Muster point', ei.muster_point],
+    ['Fire extinguisher location', ei.fire_extinguisher_location],
+    ['First aid kit location', ei.first_aid_kit_location],
+    ['Nearest hospital / medical centre', ei.nearest_hospital],
+    ['Site emergency contact #', ei.emergency_contact_phone],
+  ];
+  return `<label>${escapeHtml(field.label)}</label><div class="emergency-box">
+    ${rows.map(([label, val])=>`<div class="ei-row"><div class="ei-label">${escapeHtml(label)}</div>${escapeHtml(val || 'Ask your supervisor')}</div>`).join('')}
+  </div>`;
+}
+
+/* ---------- repeatable groups (FLHA's Task Hazards & Controls, Worker Acknowledgment) ----------
+   Each row gets a random token (not an index) so removing a row never
+   requires renumbering the others — at submit time rows are read back in
+   DOM order, which is also visual order. */
+function renderSubField(groupName, rowName, subField){
+  const subName = `${rowName}__${subField.id}`;
+  if(subField.type === 'signature'){
+    return `<label>${escapeHtml(subField.label)}${subField.required?' *':''}</label>
+      <canvas class="sig-canvas" id="canvas_${subName}"></canvas>
+      <div class="sig-toggle"><a href="#" data-clear="${subName}">Clear</a> · <a href="#" data-type-toggle="${subName}">Type instead</a></div>
+      <input type="text" name="${subName}_typed" placeholder="Type your full name" style="display:none;">`;
+  } else if(subField.type === 'single_choice'){
+    return `<label>${escapeHtml(subField.label)}${subField.required?' *':''}</label><div class="radio-row">
+      ${subField.options.map(o=>`<label class="radio-opt"><input type="radio" name="${subName}" value="${escapeHtml(o)}"> ${escapeHtml(o)}</label>`).join('')}
+      </div>`;
+  } else if(subField.type === 'long_text'){
+    return `<label>${escapeHtml(subField.label)}${subField.required?' *':''}</label><textarea name="${subName}"></textarea>`;
+  }
+  // default: text
+  return `<label>${escapeHtml(subField.label)}${subField.required?' *':''}</label><input type="text" name="${subName}">`;
+}
+
+function renderGroupRow(field, groupName, rowName){
+  return `<div class="rg-row" data-row-name="${rowName}">
+    <div class="rg-row-header"><span>Row</span><a href="#" class="rg-remove" data-row="${rowName}">Remove</a></div>
+    ${field.fields.map(sf=>renderSubField(groupName, rowName, sf)).join('')}
+  </div>`;
+}
+
+function wireGroupRow(field, groupName, rowEl){
+  rowEl.querySelectorAll('.sig-canvas').forEach(canvasEl=>{
+    const subName = canvasEl.id.replace('canvas_', '');
+    const canvas = setupSignatureCanvas(canvasEl);
+    canvases[subName] = canvas;
+    rowEl.querySelector(`[data-clear="${subName}"]`).onclick = (e)=>{ e.preventDefault(); canvas.clearSig(); };
+    rowEl.querySelector(`[data-type-toggle="${subName}"]`).onclick = (e)=>{
+      e.preventDefault();
+      const typedInput = rowEl.querySelector(`[name="${subName}_typed"]`);
+      const showingTyped = typedInput.style.display !== 'none';
+      typedInput.style.display = showingTyped ? 'none' : 'block';
+      canvasEl.style.display = showingTyped ? 'block' : 'none';
+      e.target.textContent = showingTyped ? 'Type instead' : 'Draw instead';
+    };
+  });
+  rowEl.querySelector('.rg-remove').onclick = (e)=>{ e.preventDefault(); rowEl.remove(); };
+}
+
+function addGroupRow(field, groupName){
+  const container = document.getElementById(`rg_${groupName}`);
+  const rowName = `${groupName}__${Math.random().toString(36).slice(2,10)}`;
+  container.insertAdjacentHTML('beforeend', renderGroupRow(field, groupName, rowName));
+  wireGroupRow(field, groupName, container.lastElementChild);
+}
+
+function wireRepeatableGroups(fields){
+  fields.filter(f=>f.type === 'repeatable_group').forEach(field=>{
+    const name = `f_${field.id}`;
+    document.querySelector(`[data-group="${name}"]`).onclick = (e)=>{ e.preventDefault(); addGroupRow(field, name); };
+    for(let i = 0; i < (field.min_rows || 1); i++) addGroupRow(field, name);
+  });
+}
+
+function collectGroupAnswers(field){
+  const name = `f_${field.id}`;
+  const rows = Array.from(document.querySelectorAll(`#rg_${name} .rg-row`));
+  const result = [];
+  for(const rowEl of rows){
+    const rowName = rowEl.dataset.rowName;
+    const row = {};
+    for(const subField of field.fields){
+      const subName = `${rowName}__${subField.id}`;
+      if(subField.type === 'signature'){
+        const typedInput = rowEl.querySelector(`[name="${subName}_typed"]`);
+        const typing = typedInput.style.display !== 'none';
+        if(typing){
+          if(!typedInput.value.trim()){ if(subField.required) return { error: `Sign: ${subField.label} (${field.label})` }; }
+          else row[subField.id] = typedInput.value.trim();
+        } else {
+          const canvas = canvases[subName];
+          if(!canvas || !canvas.hasStrokes()){ if(subField.required) return { error: `Sign in the box: ${subField.label} (${field.label})` }; }
+          else continue; // resolved async below
+        }
+      } else if(subField.type === 'single_choice'){
+        const checked = rowEl.querySelector(`input[name="${subName}"]:checked`);
+        if(!checked){ if(subField.required) return { error: `Answer: ${subField.label} (${field.label})` }; }
+        else row[subField.id] = checked.value;
+      } else {
+        const el = rowEl.querySelector(`[name="${subName}"]`);
+        const v = el ? el.value.trim() : '';
+        if(!v){ if(subField.required) return { error: `Answer: ${subField.label} (${field.label})` }; }
+        else row[subField.id] = v;
+      }
+    }
+    result.push({ rowName, row });
+  }
+  if(result.length < (field.min_rows || 0)) return { error: `${field.label} needs at least ${field.min_rows} row(s)` };
+  return { rows: result };
+}
+
+async function resolveGroupSignatures(field, collected){
+  for(const { rowName, row } of collected){
+    for(const subField of field.fields){
+      if(subField.type !== 'signature') continue;
+      const subName = `${rowName}__${subField.id}`;
+      const rowEl = document.querySelector(`[data-row-name="${rowName}"]`);
+      const typedInput = rowEl.querySelector(`[name="${subName}_typed"]`);
+      const typing = typedInput.style.display !== 'none';
+      if(typing) continue; // already captured as text in collectGroupAnswers
+      const canvas = canvases[subName];
+      if(canvas && canvas.hasStrokes()){
+        row[subField.id] = await new Promise(resolve=>canvas.toBlob(b=>{
+          const reader = new FileReader(); reader.onload = ()=>resolve(reader.result); reader.readAsDataURL(b);
+        }, 'image/png'));
+      }
+    }
+  }
+  return collected.map(c=>c.row);
 }
 
 function updateConditionals(fields){
@@ -149,7 +299,7 @@ function updateConditionals(fields){
   document.querySelectorAll('.sf-field[data-show-if]').forEach(el=>{
     const showIf = el.dataset.showIf; if(!showIf) return;
     const cond = JSON.parse(showIf);
-    el.style.display = (answers[`f_${cond.field}`] === cond.equals) ? 'block' : 'none';
+    el.style.display = fieldApplicable({ show_if: cond }, answers) ? 'block' : 'none';
   });
 }
 
@@ -162,11 +312,9 @@ function readRawAnswers(fields, lenient){
       answers[name] = checked ? checked.value : null;
     } else if(field.type === 'checklist'){
       answers[name] = Array.from(app.querySelectorAll(`input[name="${name}"]:checked`)).map(i=>i.value);
-    } else if(field.type === 'signature'){
-      // handled separately at submit time (async canvas->dataURL)
-    } else if(field.type === 'photo'){
-      // handled separately at submit time (async file->dataURL)
-    } else if(field.type !== 'info'){
+    } else if(field.type === 'signature' || field.type === 'photo' || field.type === 'file' || field.type === 'repeatable_group'){
+      // handled separately at submit time (async canvas/file->dataURL, or its own row collection)
+    } else if(field.type !== 'info' && field.type !== 'emergency_info'){
       const el = app.querySelector(`[name="${name}"]`);
       answers[name] = el ? el.value.trim() : '';
     }
@@ -201,7 +349,7 @@ function fileToDataUrl(file){
   });
 }
 
-let siteSlug, formSlug, formDef, canvases = {};
+let siteSlug, formSlug, formDef, canvases = {}, siteEmergencyInfo = null;
 
 async function loadForm(){
   siteSlug = qs('site'); formSlug = qs('form');
@@ -211,6 +359,7 @@ async function loadForm(){
     const res = await callFunction(`get-form?site=${encodeURIComponent(siteSlug)}&form=${encodeURIComponent(formSlug)}`, { method: 'GET' });
     if(res.error){ app.innerHTML = `<div class="error-screen">This link isn't valid. Check with your supervisor for the correct QR code.</div>`; return; }
     formDef = res.form;
+    siteEmergencyInfo = res.site.emergency_info || null;
     renderForm(res.site.name);
   }catch(e){
     app.innerHTML = `<div class="error-screen">Couldn't load this form — check your connection and try again.</div>`;
@@ -244,8 +393,13 @@ function renderForm(siteName){
     }
   });
   app.querySelectorAll('input[type=radio], input[type=checkbox]').forEach(el=>{
-    el.onchange = ()=>{ updateConditionals(fields); document.getElementById(`warn_${el.name}`).style.display = 'none'; };
+    el.onchange = ()=>{
+      updateConditionals(fields);
+      const warnEl = document.getElementById(`warn_${el.name}`);
+      if(warnEl) warnEl.style.display = 'none';
+    };
   });
+  wireRepeatableGroups(fields);
   const remembered = getRememberedAnswers();
   fields.forEach(field=>{
     if((field.type === 'text' || field.type === 'phone') && REMEMBERED_FIELD_IDS.includes(field.id) && remembered[field.id]){
@@ -267,8 +421,14 @@ async function submitForm(fields){
     const name = `f_${field.id}`;
     const el = document.querySelector(`[data-field="${name}"]`);
     if(el && el.style.display === 'none') continue; // not applicable
-    if(field.type === 'info') continue;
+    if(field.type === 'info' || field.type === 'emergency_info') continue;
 
+    if(field.type === 'repeatable_group'){
+      const collected = collectGroupAnswers(field);
+      if(collected.error){ showError(collected.error); return; }
+      answers[field.id] = await resolveGroupSignatures(field, collected.rows);
+      continue;
+    }
     if(field.type === 'signature'){
       const typedInput = app.querySelector(`[name="${name}_typed"]`);
       const typing = typedInput.style.display !== 'none';
@@ -284,7 +444,7 @@ async function submitForm(fields){
       }
       continue;
     }
-    if(field.type === 'photo'){
+    if(field.type === 'photo' || field.type === 'file'){
       const fileInput = app.querySelector(`[name="${name}"]`);
       const file = fileInput.files[0];
       if(!file){ if(field.required){ showError(`Choose a file: ${field.label}`); return; } continue; }
