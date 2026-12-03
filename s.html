@@ -157,8 +157,40 @@ function renderField(field){
     inner = `<label>${escapeHtml(field.label)}${field.required?' *':''}</label>
       <div class="rg-rows" id="rg_${name}"></div>
       <button type="button" class="rg-add" data-group="${name}">${escapeHtml(field.add_label || '+ Add Row')}</button>`;
+  } else if(field.type === 'equipment_picker'){
+    inner = `<label>${escapeHtml(field.label)}${field.required?' *':''}</label>
+      <div id="picker_${name}" data-filter-field="${escapeHtml(field.filter_field||'')}"></div>`;
   }
   return `<div class="sf-field" data-field="${name}" data-show-if='${field.show_if ? escapeHtml(JSON.stringify(field.show_if)) : ''}'>${inner}</div>`;
+}
+
+/* ---------- equipment_picker (equipment-checklist's Make/Model) ----------
+   Options come from the site's registered equipment (site.equipment, from
+   get-form), filtered to the equipment_type the worker already selected —
+   not free text, so status/history stay keyed to one real piece of
+   equipment rather than drifting apart on a typo. Re-rendered every time
+   the filter field (equipment_type) changes. */
+function renderEquipmentPickers(fields){
+  fields.filter(f=>f.type === 'equipment_picker').forEach(field=>{
+    const name = `f_${field.id}`;
+    const filterName = `f_${field.filter_field}`;
+    const update = ()=>{
+      const filterEl = app.querySelector(`input[name="${filterName}"]:checked`);
+      const currentType = filterEl ? filterEl.value : null;
+      const container = document.getElementById(`picker_${name}`);
+      if(!currentType){ container.innerHTML = `<div class="helptext">Select an equipment type first.</div>`; return; }
+      const options = (siteEquipment || []).filter(e=>e.equipment_type === currentType);
+      if(!options.length){ container.innerHTML = `<div class="helptext">No equipment registered for this type yet — ask your supervisor to add it.</div>`; return; }
+      container.innerHTML = `<div class="radio-row">${options.map(e=>{
+        const blocked = e.status === 'out_of_service' || e.status === 'retired';
+        const statusNote = e.status === 'out_of_service' ? ' (Out of Service)' : e.status === 'retired' ? ' (Retired)' : '';
+        return `<label class="radio-opt" style="display:block; margin-top:6px;${blocked?' color:var(--stamp-red);':''}">
+          <input type="radio" name="${name}" value="${escapeHtml(e.make_model)}" ${blocked?'disabled':''}> ${escapeHtml(e.make_model)}${statusNote}</label>`;
+      }).join('')}</div><div class="warning-box" id="warn_${name}"></div>`;
+    };
+    app.querySelectorAll(`input[name="${filterName}"]`).forEach(el=>{ el.addEventListener('change', update); });
+    update();
+  });
 }
 
 function renderEmergencyInfo(field){
@@ -307,7 +339,7 @@ function readRawAnswers(fields, lenient){
   const answers = {};
   fields.forEach(field=>{
     const name = `f_${field.id}`;
-    if(field.type === 'yes_no' || field.type === 'single_choice'){
+    if(field.type === 'yes_no' || field.type === 'single_choice' || field.type === 'equipment_picker'){
       const checked = app.querySelector(`input[name="${name}"]:checked`);
       answers[name] = checked ? checked.value : null;
     } else if(field.type === 'checklist'){
@@ -382,7 +414,7 @@ async function fileToDataUrlForUpload(file){
   return fileToDataUrl(file);
 }
 
-let siteSlug, formSlug, formDef, canvases = {}, siteEmergencyInfo = null;
+let siteSlug, formSlug, formDef, canvases = {}, siteEmergencyInfo = null, siteEquipment = null;
 
 async function loadForm(){
   siteSlug = qs('site'); formSlug = qs('form');
@@ -393,6 +425,7 @@ async function loadForm(){
     if(res.error){ app.innerHTML = `<div class="error-screen">This link isn't valid. Check with your supervisor for the correct QR code.</div>`; return; }
     formDef = res.form;
     siteEmergencyInfo = res.site.emergency_info || null;
+    siteEquipment = res.site.equipment || null;
     renderForm(res.site.name);
   }catch(e){
     app.innerHTML = `<div class="error-screen">Couldn't load this form — check your connection and try again.</div>`;
@@ -433,6 +466,7 @@ function renderForm(siteName){
     };
   });
   wireRepeatableGroups(fields);
+  renderEquipmentPickers(fields);
   const remembered = getRememberedAnswers();
   fields.forEach(field=>{
     if((field.type === 'text' || field.type === 'phone') && REMEMBERED_FIELD_IDS.includes(field.id) && remembered[field.id]){

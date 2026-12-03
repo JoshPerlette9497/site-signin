@@ -494,12 +494,16 @@ async function openSubmissionDetail(id){
 }
 
 /* ---------- Forms tab: structured editor + publish + QR ---------- */
+const MACHINERY_TYPES = ['Telehandler', 'Telehandler with basket', 'Skid steer / track loader', 'Boom lift', 'Scissor lift'];
+const FALL_PROT_TYPES = ['Harness', 'Lanyard', 'Self-retracting lifeline (SRL)', 'Rope grab / vertical lifeline', 'Horizontal lifeline', 'Anchor (roof / temporary)'];
+
 async function renderFormsTab(){
   const el = document.getElementById('tabContent');
   const canEdit = CURRENT_SITE.role === 'site_admin' || CURRENT_SITE.role === 'company_admin';
-  const [forms, emergencyInfoRows] = await Promise.all([
+  const [forms, emergencyInfoRows, equipment] = await Promise.all([
     restDb(`/forms?site_id=eq.${CURRENT_SITE.site_id}&order=name&select=*`),
-    restDb(`/site_emergency_info?site_id=eq.${CURRENT_SITE.site_id}&select=*`)
+    restDb(`/site_emergency_info?site_id=eq.${CURRENT_SITE.site_id}&select=*`),
+    restDb(`/equipment?site_id=eq.${CURRENT_SITE.site_id}&order=equipment_type&select=*`)
   ]);
   const ei = emergencyInfoRows[0] || {};
   el.innerHTML = `
@@ -512,6 +516,31 @@ async function renderFormsTab(){
       <label>Site Emergency Contact #</label><input type="text" id="eiContact" value="${escapeHtml(ei.emergency_contact_phone||'')}" ${canEdit?'':'disabled'}>
       ${canEdit ? `<button class="btn ghost small" id="saveEiBtn" style="width:100%; margin-top:10px;">Save Site Info</button>` : ''}
     </div>
+    <div class="section-title">Equipment — ${escapeHtml(CURRENT_SITE.site_name)}</div>
+    ${equipment.map(e=>{
+      const isMachinery = MACHINERY_TYPES.includes(e.equipment_type);
+      let action = '';
+      if(canEdit && e.status === 'out_of_service'){
+        action = isMachinery
+          ? `<button class="btn small return-to-service-btn" data-id="${e.id}">Confirm Return to Service</button>`
+          : `<button class="btn small danger confirm-retired-btn" data-id="${e.id}">Confirm Retired</button>`;
+      }
+      return `<div class="card row">
+        <div><div style="font-weight:700;">${escapeHtml(e.make_model)}</div><div class="item-meta">${escapeHtml(e.equipment_type)} · <span style="${e.status!=='in_service'?'color:var(--stamp-red); font-weight:700;':''}">${e.status.replace(/_/g,' ')}</span></div></div>
+        ${action}
+      </div>`;
+    }).join('') || '<div class="empty">No equipment registered yet.</div>'}
+    ${canEdit ? `
+      <div class="card">
+        <label>Equipment Type</label>
+        <select id="newEquipType">
+          <optgroup label="Machinery">${MACHINERY_TYPES.map(t=>`<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('')}</optgroup>
+          <optgroup label="Fall Protection">${FALL_PROT_TYPES.map(t=>`<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('')}</optgroup>
+        </select>
+        <label>Make / Model</label><input type="text" id="newEquipMakeModel" placeholder="e.g. JLG 4527, Petzl Harness #3">
+        <button class="btn ghost small" id="addEquipBtn" style="width:100%; margin-top:10px;">+ Add Equipment</button>
+      </div>
+    ` : ''}
     <div class="section-title">Forms — ${escapeHtml(CURRENT_SITE.site_name)}</div>
     ${forms.map(f=>`
       <div class="card">
@@ -545,6 +574,49 @@ async function renderFormsTab(){
         showToast('Could not save — check your connection and try again.');
       }
       saveEiBtn.disabled = false; saveEiBtn.textContent = 'Save Site Info';
+    };
+  }
+  async function logStatusChange(equipmentId, fromStatus, toStatus, reason){
+    await restDb('/equipment_status_log', { method: 'POST', prefer: 'return=minimal', body: JSON.stringify({ equipment_id: equipmentId, from_status: fromStatus, to_status: toStatus, reason, changed_by: ME.email }) });
+  }
+  el.querySelectorAll('.return-to-service-btn').forEach(btn=>{
+    btn.onclick = async ()=>{
+      btn.disabled = true;
+      try{
+        await restDb(`/equipment?id=eq.${btn.dataset.id}`, { method: 'PATCH', prefer: 'return=minimal', body: JSON.stringify({ status: 'in_service', updated_at: new Date().toISOString(), updated_by: ME.email }) });
+        await logStatusChange(btn.dataset.id, 'out_of_service', 'in_service', 'Supervisor confirmed return to service');
+        showToast('Marked In Service.');
+        renderFormsTab();
+      }catch(e){ showToast('Could not update — check your connection and try again.'); btn.disabled = false; }
+    };
+  });
+  el.querySelectorAll('.confirm-retired-btn').forEach(btn=>{
+    btn.onclick = async ()=>{
+      if(!confirm('This permanently retires the equipment — it can never be used again. Continue?')) return;
+      btn.disabled = true;
+      try{
+        await restDb(`/equipment?id=eq.${btn.dataset.id}`, { method: 'PATCH', prefer: 'return=minimal', body: JSON.stringify({ status: 'retired', updated_at: new Date().toISOString(), updated_by: ME.email }) });
+        await logStatusChange(btn.dataset.id, 'out_of_service', 'retired', 'Supervisor confirmed destroyed/returned to manufacturer');
+        showToast('Marked Retired.');
+        renderFormsTab();
+      }catch(e){ showToast('Could not update — check your connection and try again.'); btn.disabled = false; }
+    };
+  });
+  const addEquipBtn = document.getElementById('addEquipBtn');
+  if(addEquipBtn){
+    addEquipBtn.onclick = async ()=>{
+      const equipmentType = document.getElementById('newEquipType').value;
+      const makeModel = document.getElementById('newEquipMakeModel').value.trim();
+      if(!makeModel){ showToast('Enter a make/model.'); return; }
+      addEquipBtn.disabled = true; addEquipBtn.textContent = 'Adding…';
+      try{
+        await restDb('/equipment', { method: 'POST', prefer: 'return=minimal', body: JSON.stringify({ site_id: CURRENT_SITE.site_id, equipment_type: equipmentType, make_model: makeModel, status: 'in_service' }) });
+        showToast('Equipment added.');
+        renderFormsTab();
+      }catch(e){
+        showToast('Could not add — it may already exist for this site/type.');
+        addEquipBtn.disabled = false; addEquipBtn.textContent = '+ Add Equipment';
+      }
     };
   }
 }
