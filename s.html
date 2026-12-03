@@ -418,7 +418,8 @@ let siteSlug, formSlug, formDef, canvases = {}, siteEmergencyInfo = null, siteEq
 
 async function loadForm(){
   siteSlug = qs('site'); formSlug = qs('form');
-  if(!siteSlug || !formSlug){ app.innerHTML = `<div class="error-screen">Missing site or form in the link.</div>`; return; }
+  if(!siteSlug){ app.innerHTML = `<div class="error-screen">Missing site in the link.</div>`; return; }
+  if(!formSlug){ return loadFormPicker(); }
   setHeader('Loading…');
   try{
     const res = await callFunction(`get-form?site=${encodeURIComponent(siteSlug)}&form=${encodeURIComponent(formSlug)}`, { method: 'GET' });
@@ -429,6 +430,23 @@ async function loadForm(){
     renderForm(res.site.name);
   }catch(e){
     app.innerHTML = `<div class="error-screen">Couldn't load this form — check your connection and try again.</div>`;
+  }
+}
+
+/* Site-only link/QR (no form in the URL) — lists that site's active
+   forms as tappable buttons instead of requiring a separate QR code per
+   form. */
+async function loadFormPicker(){
+  setHeader('Loading…');
+  try{
+    const res = await callFunction(`list-forms?site=${encodeURIComponent(siteSlug)}`, { method: 'GET' });
+    if(res.error){ app.innerHTML = `<div class="error-screen">This link isn't valid. Check with your supervisor for the correct QR code.</div>`; return; }
+    setHeader('Select a Form', res.site.name);
+    app.innerHTML = res.forms.length
+      ? res.forms.map(f=>`<button class="btn" onclick="window.location.href='s.html?site=${encodeURIComponent(siteSlug)}&form=${encodeURIComponent(f.slug)}'">${escapeHtml(f.name)}</button>`).join('')
+      : `<div class="helptext">No forms are set up for this site yet.</div>`;
+  }catch(e){
+    app.innerHTML = `<div class="error-screen">Couldn't load forms — check your connection and try again.</div>`;
   }
 }
 
