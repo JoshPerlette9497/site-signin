@@ -507,6 +507,12 @@ async function renderFormsTab(){
   ]);
   const ei = emergencyInfoRows[0] || {};
   el.innerHTML = `
+    <div class="section-title">Site QR Code — ${escapeHtml(CURRENT_SITE.site_name)}</div>
+    <div class="card" style="text-align:center;">
+      <div class="helptext" style="margin-bottom:8px;">Post this at the site entrance. Scanning it lets a worker pick which form to fill out — it never needs reprinting, even after you edit or publish forms.</div>
+      <div id="siteQrCanvas" style="display:inline-block;"></div>
+      <div class="helptext" style="word-break:break-all; margin-top:6px;">${location.origin}${location.pathname.replace('dashboard.html','s.html')}?site=${encodeURIComponent(CURRENT_SITE.site_slug)}</div>
+    </div>
     <div class="section-title">Site Info — ${escapeHtml(CURRENT_SITE.site_name)}</div>
     <div class="card">
       <label>Muster Point</label><input type="text" id="eiMuster" value="${escapeHtml(ei.muster_point||'')}" ${canEdit?'':'disabled'}>
@@ -619,6 +625,7 @@ async function renderFormsTab(){
       }
     };
   }
+  renderSiteQr();
 }
 
 const FIELD_TYPES = ['text','phone','number','date','yes_no','single_choice','checklist','long_text','signature','photo','info'];
@@ -708,12 +715,11 @@ function openFormEditor(form){
     }
   };
 }
-function renderQr(formSlug){
-  const url = `${location.origin}${location.pathname.replace('dashboard.html','s.html')}?site=${encodeURIComponent(CURRENT_SITE.site_slug)}&form=${encodeURIComponent(formSlug)}`;
-  const el = document.getElementById('qrCanvas');
+function renderQrInto(elId, url){
+  const el = document.getElementById(elId);
   if(!el) return;
   if(!window.QRCode){
-    el.innerHTML = '<div class="helptext">QR code couldn’t load — check your connection and reopen this form.</div>';
+    el.innerHTML = '<div class="helptext">QR code couldn’t load — check your connection and try again.</div>';
     return;
   }
   try{
@@ -722,6 +728,14 @@ function renderQr(formSlug){
   }catch(e){
     el.innerHTML = '<div class="helptext">QR code couldn’t be generated.</div>';
   }
+}
+function renderQr(formSlug){
+  const url = `${location.origin}${location.pathname.replace('dashboard.html','s.html')}?site=${encodeURIComponent(CURRENT_SITE.site_slug)}&form=${encodeURIComponent(formSlug)}`;
+  renderQrInto('qrCanvas', url);
+}
+function renderSiteQr(){
+  const url = `${location.origin}${location.pathname.replace('dashboard.html','s.html')}?site=${encodeURIComponent(CURRENT_SITE.site_slug)}`;
+  renderQrInto('siteQrCanvas', url);
 }
 
 /* ---------- Admin tab: sites, invite supervisors, templates ---------- */
