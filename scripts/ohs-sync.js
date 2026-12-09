@@ -126,6 +126,10 @@ async function buildPdfBuffer(submission, formDefinition, serviceRoleKey) {
   const chunks = [];
   doc.on('data', c => chunks.push(c));
   const done = new Promise(resolve => doc.on('end', () => resolve(Buffer.concat(chunks))));
+  // PDF uploads (e.g. a subtrade's own FLHA, attached instead of filling ours in) can't be
+  // drawn as an image by pdfkit, so those are saved as sibling files next to the main PDF
+  // instead of being embedded.
+  const attachments = []; // { suffix, buffer }
 
   const siteName = (submission.sites && submission.sites.name) || 'Unknown site';
   const formName = (submission.forms && submission.forms.name) || 'Unknown form';
@@ -139,31 +143,65 @@ async function buildPdfBuffer(submission, formDefinition, serviceRoleKey) {
   }
   doc.moveDown(0.6);
 
-  const fields = formDefinition ? formDefinition.fields : [];
-  for (const field of fields) {
-    const val = submission.answers ? submission.answers[field.id] : undefined;
-    if (val === undefined) continue;
-
-    if (field.type === 'signature' || field.type === 'photo') {
-      doc.fontSize(9).font('Helvetica-Bold').text(field.label);
-      const looksLikePath = typeof val === 'string' && val.includes('/');
-      if (looksLikePath) {
-        try {
-          const buf = await fetchFileBuffer(val, serviceRoleKey);
-          if (doc.y > doc.page.height - 200) doc.addPage();
-          doc.image(buf, { fit: [220, 160] });
-        } catch (e) {
-          doc.fontSize(9).font('Helvetica').fillColor('#5C7778').text(`[could not load image: ${val}]`).fillColor('#000000');
-        }
-      } else {
-        doc.fontSize(9).font('Helvetica-Oblique').text(String(val));
-      }
+  async function renderFileField(field, val) {
+    doc.fontSize(9).font('Helvetica-Bold').text(field.label);
+    const looksLikePath = typeof val === 'string' && val.includes('/');
+    if (!looksLikePath) {
+      doc.fontSize(9).font('Helvetica-Oblique').text(String(val));
       doc.moveDown(0.4);
+      return;
+    }
+    try {
+      const buf = await fetchFileBuffer(val, serviceRoleKey);
+      if (buf.slice(0, 4).toString('latin1') === '%PDF') {
+        const suffix = sanitizeSegment(field.label, field.id);
+        attachments.push({ suffix, buffer: buf });
+        doc.fontSize(9).font('Helvetica-Oblique').fillColor('#5C7778')
+          .text(`Attached PDF saved alongside this record as "..._${suffix}.pdf"`).fillColor('#000000');
+      } else {
+        if (doc.y > doc.page.height - 200) doc.addPage();
+        doc.image(buf, { fit: [220, 160] });
+      }
+    } catch (e) {
+      doc.fontSize(9).font('Helvetica').fillColor('#5C7778').text(`[could not load file: ${val}]`).fillColor('#000000');
+    }
+    doc.moveDown(0.4);
+  }
+
+  async function renderField(field, val) {
+    if (val === undefined || val === null || val === '') return;
+    if (field.type === 'signature' || field.type === 'photo' || field.type === 'file') {
+      await renderFileField(field, val);
     } else {
       const display = Array.isArray(val) ? val.join(', ') : String(val);
       doc.fontSize(9).font('Helvetica-Bold').text(field.label, { continued: true }).font('Helvetica').text(`: ${display}`);
     }
     if (doc.y > doc.page.height - 80) doc.addPage();
+  }
+
+  const fields = formDefinition ? formDefinition.fields : [];
+  for (const field of fields) {
+    const val = submission.answers ? submission.answers[field.id] : undefined;
+    if (val === undefined) continue;
+
+    if (field.type === 'repeatable_group') {
+      doc.fontSize(9).font('Helvetica-Bold').text(field.label);
+      const rows = Array.isArray(val) ? val : [];
+      if (!rows.length) {
+        doc.fontSize(9).font('Helvetica-Oblique').fillColor('#5C7778').text('(none)').fillColor('#000000');
+      }
+      for (let i = 0; i < rows.length; i++) {
+        doc.moveDown(0.15).fontSize(9).font('Helvetica-Bold').fillColor('#5C7778').text(`${field.label} — row ${i + 1}`).fillColor('#000000');
+        for (const subField of (field.fields || [])) {
+          await renderField(subField, rows[i] ? rows[i][subField.id] : undefined);
+        }
+        if (doc.y > doc.page.height - 100) doc.addPage();
+      }
+      doc.moveDown(0.3);
+      continue;
+    }
+
+    await renderField(field, val);
   }
 
   if (submission.countersigned_by) {
@@ -173,7 +211,8 @@ async function buildPdfBuffer(submission, formDefinition, serviceRoleKey) {
   }
 
   doc.end();
-  return done;
+  const buffer = await done;
+  return { buffer, attachments };
 }
 
 async function main() {
@@ -191,10 +230,13 @@ async function main() {
     for (const submission of submissions) {
       try {
         const formDefinition = await getFormDefinition(submission.form_id, submission.form_version, config.serviceRoleKey);
-        const pdfBuffer = await buildPdfBuffer(submission, formDefinition, config.serviceRoleKey);
+        const { buffer: pdfBuffer, attachments } = await buildPdfBuffer(submission, formDefinition, config.serviceRoleKey);
         const filePath = buildFilePath(config.baseFolder, submission);
         fs.mkdirSync(path.dirname(filePath), { recursive: true });
         fs.writeFileSync(filePath, pdfBuffer);
+        for (const att of attachments) {
+          fs.writeFileSync(filePath.replace(/\.pdf$/, `_${att.suffix}.pdf`), att.buffer);
+        }
         totalWritten++;
         cursor = submission.created_at;
         saveState({ lastSyncedAt: cursor });
@@ -210,7 +252,11 @@ async function main() {
   console.log(`OHS sync done. Wrote ${totalWritten} PDF(s). Last synced: ${cursor}`);
 }
 
-main().catch(e => {
-  console.error('OHS sync failed:', e.message);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch(e => {
+    console.error('OHS sync failed:', e.message);
+    process.exit(1);
+  });
+}
+
+module.exports = { buildPdfBuffer, buildFilePath, sanitizeSegment };
