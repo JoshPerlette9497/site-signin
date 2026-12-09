@@ -66,6 +66,21 @@
 </header>
 <main id="app"><div class="loading">Loading form…</div></main>
 <script>
+// GitHub Pages' browser/CDN caching has, more than once, served a stale
+// cached copy of this file after a real deploy — the QR scan (a fresh
+// browsing context) gets the new version while a saved/typed link in an
+// existing browser tab doesn't. One silent redirect with a cache-busting
+// param, once per tab, guarantees every fresh visit actually hits the
+// network instead of a stale cache.
+let SKIP_BOOTSTRAP = false;
+if(!sessionStorage.getItem('freshLoad')){
+  sessionStorage.setItem('freshLoad', '1');
+  SKIP_BOOTSTRAP = true;
+  const u = new URL(window.location.href);
+  u.searchParams.set('_v', Date.now().toString());
+  window.location.replace(u.toString());
+}
+
 const SUPABASE_URL = 'https://iafzmkwahiusfdxodgdi.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImlhZnpta3dhaGl1c2ZkeG9kZ2RpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODY4MTE2ODIsImV4cCI6MjEwMjM4NzY4Mn0.-9plVpsptVaOZfVrhrLOovhYuZEghGUSLFx5yr7i-HU';
 const app = document.getElementById('app');
@@ -614,7 +629,7 @@ function showConfirmation(visitId){
   }
 }
 
-loadForm();
+if(!SKIP_BOOTSTRAP) loadForm();
 </script>
 </body>
 </html>
