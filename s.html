@@ -456,7 +456,7 @@ async function loadFormPicker(){
   try{
     const res = await callFunction(`list-forms?site=${encodeURIComponent(siteSlug)}`, { method: 'GET' });
     if(res.error){ app.innerHTML = `<div class="error-screen">This link isn't valid. Check with your supervisor for the correct QR code.</div>`; return; }
-    setHeader('Select a Form', res.site.name);
+    setHeader(res.site.name, 'Select a Form');
     app.innerHTML = res.forms.length
       ? res.forms.map(f=>`<button class="btn" onclick="window.location.href='s.html?site=${encodeURIComponent(siteSlug)}&form=${encodeURIComponent(f.slug)}'">${escapeHtml(f.name)}</button>`).join('')
       : `<div class="helptext">No forms are set up for this site yet.</div>`;
