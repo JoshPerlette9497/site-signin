@@ -237,6 +237,7 @@ function todayDate(){ return new Date().toISOString().slice(0,10); }
 async function renderDashboardTab(){
   const el = document.getElementById('tabContent');
   el.innerHTML = `
+    <div class="section-title">Dashboard — ${escapeHtml(CURRENT_SITE.site_name)}</div>
     <div class="section-title">Alerts</div>
     <div id="alertsPanel" class="empty">Loading…</div>
     <div class="section-title">Filters</div>
