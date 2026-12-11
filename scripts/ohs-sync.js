@@ -7,9 +7,19 @@
    trusted machine, never shipped anywhere else) and writes one PDF per
    submission into a local folder, organized:
 
-     <baseFolder>/<Site>/<Form>/<Trade Company>/<Worker Name>/<date_time_id>.pdf
+     <baseFolder>/<Form Type>/<Date>/<Contractor or Subcontractor Name>/<Worker>/<time_id>.pdf
 
-   so OHS can be handed a specific record fast during a site visit.
+   so each day's records are already filed away by the time you check, and
+   OHS can be handed a specific record fast during a site visit. The site
+   name is in the filename itself rather than its own folder level, to
+   keep the structure to exactly these four levels.
+
+   The company folder is named EXACTLY as typed at sign-in (just cleaned
+   of characters Windows can't use in a folder name) — no automatic
+   matching or merging happens. If the same company ends up spelled two
+   different ways and gets split into two folders, that's a plain manual
+   fix: drag one folder into the other in Explorer. Nothing to configure,
+   nothing for workers to do differently.
 
    Setup (once, on the server):
      1. npm install        (installs pdfkit — the only dependency)
@@ -110,15 +120,16 @@ function sanitizeSegment(s, fallback) {
 }
 
 function buildFilePath(baseFolder, submission) {
-  const siteName = sanitizeSegment(submission.sites && submission.sites.name, 'Unknown Site');
+  const date = new Date(submission.created_at);
+  const day = date.toISOString().slice(0, 10);
   const formName = sanitizeSegment(submission.forms && submission.forms.name, 'Unknown Form');
   const company = sanitizeSegment(submission.submitter_company, 'Unknown Company');
   const worker = sanitizeSegment(submission.submitter_name, 'Unknown Worker');
-  const date = new Date(submission.created_at);
-  const stamp = date.toISOString().replace('T', '_').replace(/:/g, '-').slice(0, 19);
+  const siteName = sanitizeSegment(submission.sites && submission.sites.name, 'Unknown Site');
+  const time = date.toISOString().slice(11, 19).replace(/:/g, '-');
   const shortId = submission.id.slice(0, 8);
-  const filename = `${stamp}_${shortId}.pdf`;
-  return path.join(baseFolder, siteName, formName, company, worker, filename);
+  const filename = `${siteName}_${time}_${shortId}.pdf`;
+  return path.join(baseFolder, formName, day, company, worker, filename);
 }
 
 async function buildPdfBuffer(submission, formDefinition, serviceRoleKey) {
