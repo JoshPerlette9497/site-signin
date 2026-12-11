@@ -245,7 +245,8 @@ async function renderDashboardTab(){
       <label>From (YYYY-MM-DD)</label><input type="text" id="fromDate" value="${defaultFromDate()}">
       <label>To (YYYY-MM-DD)</label><input type="text" id="toDate" value="${todayDate()}">
       <label>Search name or company</label><input type="text" id="searchText">
-      <button class="btn ghost small" id="exportCsvBtn" style="margin-top:10px;">Export CSV</button>
+      <button class="btn ghost small" id="exportCsvBtn" style="margin-top:10px;">Export CSV — ${escapeHtml(CURRENT_SITE.site_name)}</button>
+      ${ME.is_company_admin ? `<button class="btn ghost small" id="exportAllSitesBtn" style="margin-top:6px;">Export CSV — All Sites</button>` : ''}
     </div>
     <div class="section-title">On Site Now</div>
     <div id="onSite" class="empty">Loading…</div>
@@ -258,6 +259,8 @@ async function renderDashboardTab(){
   document.getElementById('toDate').oninput = refreshDashboardLists;
   document.getElementById('searchText').oninput = refreshDashboardLists;
   document.getElementById('exportCsvBtn').onclick = exportDashboardCsv;
+  const exportAllBtn = document.getElementById('exportAllSitesBtn');
+  if(exportAllBtn) exportAllBtn.onclick = ()=>exportAllSitesCsv(exportAllBtn);
   await Promise.all([refreshDashboardLists(), refreshAlerts()]);
 }
 
@@ -281,7 +284,18 @@ async function refreshAlerts(){
   });
 }
 
-let DASH_SUBMISSIONS = [], DASH_VISITS = [];
+let DASH_SUBMISSIONS = [], DASH_VISITS = [], DASH_FILTERED = [];
+function filterSubs(subs, fromTs, toTs, search){
+  return subs.filter(s=>{
+    const t = new Date(s.created_at).getTime();
+    if(t < fromTs || t > toTs) return false;
+    if(search){
+      const hay = `${s.submitter_name||''} ${s.submitter_company||''}`.toLowerCase();
+      if(!hay.includes(search)) return false;
+    }
+    return true;
+  });
+}
 async function refreshDashboardLists(){
   const siteId = CURRENT_SITE.site_id;
   const from = document.getElementById('fromDate').value.trim();
@@ -296,15 +310,8 @@ async function refreshDashboardLists(){
 
   const fromTs = from ? new Date(from+'T00:00:00').getTime() : -Infinity;
   const toTs = to ? new Date(to+'T23:59:59').getTime() : Infinity;
-  const filtered = subs.filter(s=>{
-    const t = new Date(s.created_at).getTime();
-    if(t < fromTs || t > toTs) return false;
-    if(search){
-      const hay = `${s.submitter_name||''} ${s.submitter_company||''}`.toLowerCase();
-      if(!hay.includes(search)) return false;
-    }
-    return true;
-  });
+  const filtered = filterSubs(subs, fromTs, toTs, search);
+  DASH_FILTERED = filtered;
 
   const onSiteEl = document.getElementById('onSite');
   onSiteEl.innerHTML = visits.length ? visits.map(v=>`
@@ -339,14 +346,44 @@ async function refreshDashboardLists(){
   });
 }
 
-function exportDashboardCsv(){
-  const header = ['Timestamp','Form','Status','Name','Company','Blocked Reason'];
-  const rows = DASH_SUBMISSIONS.map(s=>[new Date(s.created_at).toLocaleString('en-US'), (s.forms&&s.forms.name)||'', s.status, s.submitter_name||'', s.submitter_company||'', s.blocked_reason||'']);
+function buildSubmissionsCsv(rows){
+  const header = ['Timestamp','Site','Form','Status','Name','Company','Blocked Reason'];
+  const csvRows = rows.map(s=>[new Date(s.created_at).toLocaleString('en-US'), s._siteName||'', (s.forms&&s.forms.name)||'', s.status, s.submitter_name||'', s.submitter_company||'', s.blocked_reason||'']);
   const esc = v=>`"${String(v).replace(/"/g,'""')}"`;
-  const csv = [header, ...rows].map(r=>r.map(esc).join(',')).join('\r\n');
+  return [header, ...csvRows].map(r=>r.map(esc).join(',')).join('\r\n');
+}
+function downloadCsv(csv, filename){
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob); const a = document.createElement('a');
-  a.href = url; a.download = `${CURRENT_SITE.site_slug}-submissions.csv`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+  a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+}
+function exportDashboardCsv(){
+  if(!DASH_FILTERED.length){ showToast('Nothing in range to export.'); return; }
+  const from = document.getElementById('fromDate').value.trim() || 'all';
+  const to = document.getElementById('toDate').value.trim() || 'today';
+  const rows = DASH_FILTERED.map(s=>({ ...s, _siteName: CURRENT_SITE.site_name }));
+  downloadCsv(buildSubmissionsCsv(rows), `${CURRENT_SITE.site_slug}-submissions_${from}_to_${to}.csv`);
+}
+async function exportAllSitesCsv(btn){
+  const from = document.getElementById('fromDate').value.trim();
+  const to = document.getElementById('toDate').value.trim();
+  const search = document.getElementById('searchText').value.trim().toLowerCase();
+  const fromTs = from ? new Date(from+'T00:00:00').getTime() : -Infinity;
+  const toTs = to ? new Date(to+'T23:59:59').getTime() : Infinity;
+  btn.disabled = true; btn.textContent = 'Exporting…';
+  try{
+    const perSite = await Promise.all(ME.memberships.map(async m=>{
+      const subs = await restDb(`/submissions?site_id=eq.${m.site_id}&order=created_at.desc&limit=500&select=*,forms(name,slug)`);
+      return subs.map(s=>({ ...s, _siteName: m.site_name }));
+    }));
+    const all = filterSubs(perSite.flat(), fromTs, toTs, search)
+      .sort((a,b)=> new Date(b.created_at) - new Date(a.created_at));
+    if(!all.length){ showToast('Nothing in range to export.'); }
+    else downloadCsv(buildSubmissionsCsv(all), `all-sites-submissions_${from||'all'}_to_${to||'today'}.csv`);
+  }catch(e){
+    showToast('Could not export — check your connection and try again.');
+  }
+  btn.disabled = false; btn.textContent = 'Export CSV — All Sites';
 }
 
 /* ---------- Submission detail (with signed-file viewing + print/PDF) ---------- */
